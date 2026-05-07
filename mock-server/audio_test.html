@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Audio Chunk Test</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .log {
+            background: #f5f5f5;
+            border: 1px solid #ddd;
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+            font-family: monospace;
+            white-space: pre-wrap;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        button {
+            background: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        button:hover {
+            background: #0056b3;
+        }
+        button:disabled {
+            background: #6c757d;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body>
+    <h1>Audio Chunk Playback Test</h1>
+    
+    <div>
+        <button id="initBtn">Initialize Audio Context</button>
+        <button id="testBtn" disabled>Test Audio Playback</button>
+        <button id="connectBtn" disabled>Connect WebSocket</button>
+        <button id="clearBtn">Clear Log</button>
+    </div>
+    
+    <div>
+        <strong>Status:</strong> <span id="status">Not initialized</span>
+    </div>
+    
+    <h3>Console Log:</h3>
+    <div id="log" class="log"></div>
+
+    <script>
+        let audioContext = null;
+        let isInitialized = false;
+        let ws = null;
+
+        const logElement = document.getElementById('log');
+        const statusElement = document.getElementById('status');
+        const initBtn = document.getElementById('initBtn');
+        const testBtn = document.getElementById('testBtn');
+        const connectBtn = document.getElementById('connectBtn');
+        const clearBtn = document.getElementById('clearBtn');
+
+        function log(message) {
+            console.log(message);
+            logElement.textContent += new Date().toISOString() + ' - ' + message + '\n';
+            logElement.scrollTop = logElement.scrollHeight;
+        }
+
+        function updateStatus(status) {
+            statusElement.textContent = status;
+        }
+
+        async function initializeAudioContext() {
+            try {
+                log('🎵 Initializing AudioContext...');
+                
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContextClass) {
+                    throw new Error('Web Audio API not supported');
+                }
+
+                audioContext = new AudioContextClass({
+                    sampleRate: 16000,
+                });
+
+                if (audioContext.state === 'suspended') {
+                    log('🎵 AudioContext suspended, resuming...');
+                    await audioContext.resume();
+                }
+
+                isInitialized = true;
+                updateStatus(`Initialized (${audioContext.state}, ${audioContext.sampleRate}Hz)`);
+                log(`🎵 AudioContext initialized successfully - State: ${audioContext.state}, Sample Rate: ${audioContext.sampleRate}Hz`);
+                
+                testBtn.disabled = false;
+                connectBtn.disabled = false;
+                initBtn.disabled = true;
+                
+            } catch (error) {
+                log('❌ AudioContext initialization failed: ' + error.message);
+                updateStatus('Initialization failed');
+            }
+        }
+
+        function convertPCMToAudioBuffer(arrayBuffer) {
+            try {
+                log(`🎵 Converting PCM data: ${arrayBuffer.byteLength} bytes`);
+                
+                const dataView = new DataView(arrayBuffer);
+                const samples = new Float32Array(arrayBuffer.byteLength / 2);
+
+                log(`🎵 Expected ${samples.length} samples`);
+
+                // Convert 16-bit signed integers to float32 values (-1.0 to 1.0)
+                for (let i = 0; i < samples.length; i++) {
+                    const int16Value = dataView.getInt16(i * 2, true); // little-endian
+                    samples[i] = int16Value / 32768.0; // Convert to float32 range
+                }
+
+                const bufferSampleRate = audioContext.sampleRate;
+                log(`🎵 Creating AudioBuffer with sample rate: ${bufferSampleRate}Hz`);
+                
+                const audioBuffer = audioContext.createBuffer(
+                    1, // mono channel
+                    samples.length,
+                    bufferSampleRate
+                );
+
+                audioBuffer.copyToChannel(samples, 0);
+
+                log(`🎵 AudioBuffer created successfully: ${audioBuffer.duration.toFixed(3)}s duration`);
+                return audioBuffer;
+            } catch (error) {
+                log('❌ PCM conversion error: ' + error.message);
+                return null;
+            }
+        }
+
+        async function playAudioChunk(base64Audio, direction = 'test') {
+            if (!isInitialized || !audioContext) {
+                log('⚠️ Audio player not initialized');
+                return;
+            }
+
+            try {
+                if (audioContext.state === 'suspended') {
+                    log('🎵 Resuming suspended AudioContext...');
+                    await audioContext.resume();
+                }
+
+                log(`🎵 Starting audio playback for ${direction} chunk (${base64Audio.length} chars)`);
+
+                // Decode base64 to ArrayBuffer
+                const binaryString = atob(base64Audio);
+                const bytes = new Uint8Array(binaryString.length);
+                for (let i = 0; i < binaryString.length; i++) {
+                    bytes[i] = binaryString.charCodeAt(i);
+                }
+
+                log(`🎵 Decoded ${bytes.length} audio bytes`);
+
+                const audioBuffer = convertPCMToAudioBuffer(bytes.buffer);
+
+                if (audioBuffer) {
+                    log(`🎵 Created AudioBuffer: ${audioBuffer.duration.toFixed(2)}s, ${audioBuffer.sampleRate}Hz`);
+                    
+                    const source = audioContext.createBufferSource();
+                    source.buffer = audioBuffer;
+                    source.connect(audioContext.destination);
+
+                    source.onended = () => {
+                        log(`🎵 Audio playback completed for ${direction} chunk`);
+                    };
+
+                    source.start();
+                    log(`🔊 Successfully started playing ${direction} audio chunk`);
+                } else {
+                    log('❌ Failed to create AudioBuffer from PCM data');
+                }
+            } catch (error) {
+                log('❌ Audio playback error: ' + error.message);
+            }
+        }
+
+        async function testAudioPlayback() {
+            log('🧪 Generating test audio...');
+            
+            try {
+                const response = await fetch('/api/test-audio');
+                const data = await response.json();
+                
+                if (data.audio) {
+                    log('✅ Received test audio data');
+                    await playAudioChunk(data.audio, 'test');
+                } else {
+                    log('❌ No audio data received');
+                }
+            } catch (error) {
+                log('❌ Failed to fetch test audio: ' + error.message);
+            }
+        }
+
+        function connectWebSocket() {
+            log('🔌 Connecting to WebSocket...');
+            
+            ws = new WebSocket('ws://localhost:8000/ws/conversation/+1234567890');
+            
+            ws.onopen = () => {
+                log('✅ WebSocket connected');
+                updateStatus('WebSocket connected');
+            };
+            
+            ws.onmessage = (event) => {
+                try {
+                    const message = JSON.parse(event.data);
+                    
+                    if (message.type === 'audio_chunk') {
+                        log(`🎵 Received audio chunk: ${message.data.direction}`);
+                        playAudioChunk(message.data.audio, message.data.direction);
+                    } else {
+                        log(`📨 WebSocket message: ${message.type}`);
+                    }
+                } catch (error) {
+                    log('❌ WebSocket message error: ' + error.message);
+                }
+            };
+            
+            ws.onclose = () => {
+                log('🔌 WebSocket disconnected');
+                updateStatus('WebSocket disconnected');
+            };
+            
+            ws.onerror = (error) => {
+                log('❌ WebSocket error: ' + error.message);
+            };
+        }
+
+        function clearLog() {
+            logElement.textContent = '';
+        }
+
+        // Event listeners
+        initBtn.addEventListener('click', initializeAudioContext);
+        testBtn.addEventListener('click', testAudioPlayback);
+        connectBtn.addEventListener('click', connectWebSocket);
+        clearBtn.addEventListener('click', clearLog);
+
+        log('📄 Audio test page loaded. Click "Initialize Audio Context" to start.');
+    </script>
+</body>
+</html>
